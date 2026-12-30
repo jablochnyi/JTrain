@@ -6,6 +6,8 @@ import 'package:drift/drift.dart';
 import '../../core/constants/enums.dart';
 import '../../core/database/app_database.dart';
 import '../../core/security/backup_crypto.dart';
+import '../../core/utils/date_utils.dart';
+import '../../domain/stats_calculator.dart';
 
 class BackupImportReport {
   const BackupImportReport({
@@ -324,6 +326,28 @@ class BackupService {
     );
   }
 
+  static final Csv _excelCsv = Csv(
+    fieldDelimiter: ';',
+    lineDelimiter: '\r\n',
+    addBom: true,
+  );
+
+  String _fmtDecimalRu(double? value, {int maxDecimals = 1}) {
+    if (value == null) return '';
+    if (value == value.roundToDouble()) return value.toInt().toString();
+    return value.toStringAsFixed(maxDecimals).replaceAll('.', ',');
+  }
+
+  String _fmtDurationMinutes(WorkoutSession s) {
+    if (SessionStatus.fromDb(s.status) == SessionStatus.cancelled ||
+        s.endedAtUtc == null) {
+      return '';
+    }
+    final sec = (s.endedAtUtc! - s.startedAtUtc) ~/ 1000;
+    if (sec < 0) return '';
+    return _fmtDecimalRu(sec / 60.0);
+  }
+
   Future<String> exportWorkoutsCsv() async {
     final sessions = await (db.select(db.workoutSessions)
           ..orderBy([(t) => OrderingTerm.desc(t.startedAtUtc)]))
@@ -346,33 +370,42 @@ class BackupService {
 
     final rows = <List<dynamic>>[
       [
-        'local_date',
-        'plan_name',
-        'muscle_group',
-        'status',
-        'started_at_utc',
-        'ended_at_utc',
-        'exercise',
-        'tracking_type',
-        'load_mode',
-        'set_number',
-        'weight_kg',
-        'reps',
-        'duration_sec',
-        'is_completed',
+        'Дата',
+        'План',
+        'Группа мышц',
+        'Статус',
+        'Начало',
+        'Окончание',
+        'Длительность (мин)',
+        'Упражнение',
+        'Тип',
+        'Подход',
+        'Вес (кг)',
+        'Повторения',
+        'Время (сек)',
+        'Выполнен',
+        'Объём подхода (кг)',
       ],
     ];
 
     for (final s in sessions) {
+      final status = SessionStatus.fromDb(s.status);
+      final dateText = formatDisplayDate(s.localDate);
+      final startText = formatTimeFromUtcMs(s.startedAtUtc);
+      final endText =
+          s.endedAtUtc == null ? '' : formatTimeFromUtcMs(s.endedAtUtc!);
+      final durationMin = _fmtDurationMinutes(s);
       final exList = exBySession[s.id] ?? const [];
+
       if (exList.isEmpty) {
         rows.add([
-          s.localDate,
+          dateText,
           s.planNameSnapshot,
           s.muscleGroupSnapshot,
-          s.status,
-          s.startedAtUtc,
-          s.endedAtUtc ?? '',
+          status.labelRu,
+          startText,
+          endText,
+          durationMin,
           '',
           '',
           '',
@@ -384,29 +417,42 @@ class BackupService {
         ]);
       }
       for (final ex in exList) {
+        final tracking = TrackingType.fromDb(ex.trackingTypeSnapshot);
         final setList = setsByEx[ex.id] ?? const [];
         for (final st in setList) {
+          final tonnage = tracking == TrackingType.weightReps && st.isCompleted
+              ? StatsCalculator.setTonnageKg(
+                  trackingTypeSnapshot: tracking,
+                  set: CalcSet(
+                    isCompleted: st.isCompleted,
+                    reps: st.reps,
+                    weightKg: st.weightKg,
+                    durationSec: st.durationSec,
+                  ),
+                )
+              : null;
           rows.add([
-            s.localDate,
+            dateText,
             s.planNameSnapshot,
             s.muscleGroupSnapshot,
-            s.status,
-            s.startedAtUtc,
-            s.endedAtUtc ?? '',
+            status.labelRu,
+            startText,
+            endText,
+            durationMin,
             ex.exerciseNameSnapshot,
-            ex.trackingTypeSnapshot,
-            ex.loadModeSnapshot,
+            tracking.labelRu,
             st.setNumber,
-            st.weightKg ?? '',
+            _fmtDecimalRu(st.weightKg),
             st.reps ?? '',
             st.durationSec ?? '',
-            st.isCompleted ? 'true' : 'false',
+            st.isCompleted ? 'Да' : 'Нет',
+            tonnage == null || tonnage == 0 ? '' : _fmtDecimalRu(tonnage),
           ]);
         }
       }
     }
 
-    return csv.encode(rows);
+    return _excelCsv.encode(rows);
   }
 
   Future<String> exportBodyWeightsCsv() async {
@@ -414,10 +460,15 @@ class BackupService {
           ..orderBy([(t) => OrderingTerm.desc(t.measuredDate)]))
         .get();
     final rows = <List<dynamic>>[
-      ['measured_date', 'weight_kg', 'note', 'updated_at_utc'],
+      ['Дата', 'Вес (кг)', 'Заметка', 'Обновлено'],
       for (final w in weights)
-        [w.measuredDate, w.weightKg, w.note, w.updatedAtUtc],
+        [
+          formatDisplayDate(w.measuredDate),
+          _fmtDecimalRu(w.weightKg),
+          w.note,
+          formatDateTimeFromUtcMs(w.updatedAtUtc),
+        ],
     ];
-    return csv.encode(rows);
+    return _excelCsv.encode(rows);
   }
 }

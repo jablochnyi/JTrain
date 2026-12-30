@@ -92,7 +92,9 @@ void main() {
       expect(report.bodyWeightsImported, 1);
 
       final csv = await backup2.exportBodyWeightsCsv();
-      expect(csv, contains('81.5'));
+      expect(csv.startsWith('\uFEFF'), true);
+      expect(csv, contains('Дата;Вес (кг);Заметка;Обновлено'));
+      expect(csv, contains('20.12.2026;81,5;'));
     } finally {
       await db2.close();
     }
